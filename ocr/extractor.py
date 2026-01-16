@@ -1,0 +1,80 @@
+import re
+
+import pandas as pd
+
+from ocr.base_extractor import BaseExtractor
+
+
+class TextExtractor(BaseExtractor):
+    def __init__(
+            self,
+            words,
+            debug=False
+    ):
+        super().__init__(
+            words,
+            debug=debug
+        )
+        self.words.fillna("", inplace=True)
+        self.string = " ".join(self.words.value.tolist()) if self.words is not None else ""
+        self.word_separators = [":", "-", ".", ",", "?"]
+        self.columns = ["word_idx", "value", "confidence", "x1", "y1", "x2", "y2"]
+
+    def get_tendons(self, debug=False):
+        keyword = "TENDON"
+        all_keywords = self.find_keyword(keyword, debug)
+        tendons = []
+
+        for i, _ in all_keywords.reset_index().iterrows():
+            ref_df = self.find_keywords([{"keyword": keyword, "index": i}], debug)
+            position = self.parse_position([1, -4, -4, 4])
+            top, left, bottom, right = self.calculate_dimension(ref_df, position)
+            value = self.filter_all(self.words, position, top, bottom, left, right, debug)
+
+            tendon = []
+            try:
+                tendon.append(value.loc[value.value.str.contains(keyword, na=False)].iloc[0:1])
+            except IndexError:
+                pass
+            try:
+                tendon.append(value.loc[value.value.str.contains("BANDED", na=False)].iloc[0:1])
+            except IndexError:
+                pass
+            try:
+                tendon.append(value.loc[value.value.str.match("\(\s*\d\s*\)", na=False)].iloc[0:1])
+            except IndexError:
+                pass
+
+            tendon = pd.concat(tendon)
+            if tendon.shape[0] > 1:
+                tendons.append(tendon)
+
+        return tendons
+
+    def get_scale(self, debug=False):
+        keyword = "SCALE"
+        all_keywords = self.find_keyword(keyword, debug)
+        try:
+            for i, _ in all_keywords.reset_index().iterrows():
+                pattern = r"^\d+'$"
+                ref_df = self.find_keywords([{"keyword": keyword, "index": i}], debug)
+                position = self.parse_position([5, -4, 50, 150])
+                top, left, bottom, right = self.calculate_dimension(ref_df, position)
+                value = self.filter_all(self.words, position, top, bottom, left, right, debug)
+                mask = value['value'].astype(str).str.match(pattern)
+                dimension_df = value[mask]
+                dimension_df = dimension_df.sort_values(by=["x1"])
+                dimension_df = dimension_df.reset_index(drop=True)
+                dimension_df['x_mid'] = (dimension_df['x1'] + dimension_df['x2']) / 2
+
+                dist_0_1 = abs(dimension_df.loc[0, 'x_mid'] - dimension_df.loc[1, 'x_mid'])
+                d1 = int(re.search(r"\d+", dimension_df.loc[0, 'value']).group())
+                d2 = int(re.search(r"\d+", dimension_df.loc[1, 'value']).group())
+
+                return abs(d2 - d1), dimension_df.loc[0, 'value'][-1], dist_0_1
+        except Exception as e:
+            pass
+            # print("Measure detection error:", e)
+
+        return None, None, None
+
